@@ -79,3 +79,10 @@ def generate_fingerprints(mols, fp_type="maccs"):
         fps.append(arr)
         
     return np.array(fps)
+
+def generate_faiss_vectors(mols, fp_type="maccs"):
+    """
+    Wrapper to generate features as float32 for FAISS indexing.
+    """
+    fps = generate_fingerprints(mols, fp_type=fp_type)
+    return np.array(fps, dtype=np.float32)

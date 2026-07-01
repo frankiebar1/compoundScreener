@@ -3,7 +3,13 @@ import argparse
 import numpy as np
 import pandas as pd
 from rdkit import Chem
-from src.utils import load_smiles, generate_fingerprints
+import faiss
+import time
+
+# Place this at the start of your main() function
+start_time = time.perf_counter()
+
+from src.utils import load_smiles, generate_fingerprints, generate_faiss_vectors
 from src.model import train_classifier, predict_scores
 
 def parse_arguments():
@@ -63,14 +69,30 @@ def main():
     print("Training the Random Forest Classifier")
     model = train_classifier(X_train, y_train)
 
-    print(f"Screening library")
+    # ==========================================
+    # FAISS PRE-FILTER SETUP
+    # ==========================================
+    print("Setting up FAISS pre-filter...")
+    dimension = X_train.shape[1] 
     
-    # global statistics
+    # Initialize L2 distance index
+    index = faiss.IndexFlatL2(dimension)
+    
+    # Load actives into the index
+    active_vectors = generate_faiss_vectors(active_mols, fp_type=args.fingerprint)
+    index.add(active_vectors)
+    
+    # Threshold for L2 distance (adjust based on empirical testing)
+    distance_threshold = 15.0 
+    # ==========================================
+
+    print("Screening library")
+    
     total_screened = 0
+    total_passed_filter = 0
     sum_scores = 0.0
     sum_sq_scores = 0.0
     
-    # initialize df
     top_k_df = pd.DataFrame(columns=['smiles', 'score'])
 
     if os.path.isdir(args.library):
@@ -84,70 +106,81 @@ def main():
         print(f"Processing {os.path.basename(file_path)}...")
         
         for mols, smiles_list in stream_library_batches(file_path):
+            total_screened += len(mols)
             
-            X_screen = generate_fingerprints(mols, fp_type=args.fingerprint)
-            scores = predict_scores(model, X_screen)
+            # 1. Generate FAISS vectors for the batch
+            X_screen_faiss = generate_faiss_vectors(mols, fp_type=args.fingerprint)
             
-            # update running math
-            sum_scores += np.sum(scores)
-            sum_sq_scores += np.sum(scores ** 2)
-            total_screened += len(scores)
+            # 2. FAISS similarity search against actives
+            D, I = index.search(X_screen_faiss, 1)
+            
+            # 3. Filter batch based on distance threshold
+            mask = D.flatten() < distance_threshold
+            
+            passed_mols = [mol for i, mol in enumerate(mols) if mask[i]]
+            passed_smiles = [smi for i, smi in enumerate(smiles_list) if mask[i]]
+            
+            total_passed_filter += len(passed_mols)
+            
+            # 4. Run Random Forest ONLY on compounds that passed the filter
+            if len(passed_mols) > 0:
+                X_screen_rf = generate_fingerprints(passed_mols, fp_type=args.fingerprint)
+                scores = predict_scores(model, X_screen_rf)
+                
+                # Update running math based only on scored compounds
+                sum_scores += np.sum(scores)
+                sum_sq_scores += np.sum(scores ** 2)
 
-            # print progress every 100,000 compounds
+                batch_df = pd.DataFrame({
+                    'smiles': passed_smiles,
+                    'score': scores
+                })
+                
+                if top_k_df.empty:
+                    top_k_df = batch_df
+                else:
+                    top_k_df = pd.concat([top_k_df, batch_df], ignore_index=True)
+                
+                top_k_df = top_k_df.sort_values(by='score', ascending=False).head(args.top_k)
+
             if total_screened % 100000 == 0:
-                print(f"Processed {total_screened} compounds...")
-            
-            batch_df = pd.DataFrame({
-                'smiles': smiles_list,
-                'score': scores
-            })
-            
-            # combines all chunked results safely to avoid Pandas warning
-            if top_k_df.empty:
-                top_k_df = batch_df
-            else:
-                top_k_df = pd.concat([top_k_df, batch_df], ignore_index=True)
-            
-            # sort by score and keep the top k hits
-            top_k_df = top_k_df.sort_values(by='score', ascending=False).head(args.top_k)
-
-            # check for early stopping
+                print(f"Processed {total_screened} compounds... ({total_passed_filter} passed filter)")
+                
             if args.max_compounds and total_screened >= args.max_compounds:
-                print(f"Reached requested limit of {args.max_compounds} compounds. Halting stream.")
+                print(f"Reached limit of {args.max_compounds}. Halting stream.")
                 break
                 
-        # break outer file loop if limit reached
         if args.max_compounds and total_screened >= args.max_compounds:
             break
 
-    print(f"Screened {total_screened} total compounds.")
+    print(f"Screened {total_screened} total compounds. {total_passed_filter} passed FAISS filter.")
     
-    if total_screened > 0:
-        # global statistics
-        mean_score = sum_scores / total_screened
-        variance = (sum_sq_scores / total_screened) - (mean_score ** 2)
+    if total_passed_filter > 0:
+        # Note: Mean and variance are now calculated against total_passed_filter
+        mean_score = sum_scores / total_passed_filter
+        variance = (sum_sq_scores / total_passed_filter) - (mean_score ** 2)
         std_score = np.sqrt(max(variance, 1e-10)) 
         
-        print(f"Library Mean: {mean_score:.4f} | StdDev: {std_score:.4f}")
+        print(f"Post-Filter Mean: {mean_score:.4f} | StdDev: {std_score:.4f}")
         
-        # calculate both z-score and weighted score
         z_scores = (top_k_df['score'] - mean_score) / std_score
         top_k_df['z_score'] = z_scores.round(2)
         top_k_df['weighted_score'] = (1 / (1 + np.exp(-(z_scores - 5) / 2))).round(3)
         
-        # sort by score
         top_k_df = top_k_df.reset_index(drop=True)
-        
-        # rank
         top_k_df['library_rank'] = top_k_df.index + 1
-        final_df = top_k_df[['smiles', 'score', 'z_score', 'weighted_score', 'library_rank']]
         
+        final_df = top_k_df[['smiles', 'score', 'z_score', 'weighted_score', 'library_rank']]
         final_df.to_csv(args.output, index=False)
         print(f"Saved top {len(final_df)} hits to {args.output}")
+        end_time = time.perf_counter()
+        total_duration = end_time - start_time
+        print(f"Total screening time: {total_duration:.2f} seconds.")
+        print(f"Throughput: {total_screened / total_duration:.2f} compounds/sec.")
     else:
         final_df = pd.DataFrame(columns=['smiles', 'score', 'z_score', 'weighted_score', 'library_rank'])
         final_df.to_csv(args.output, index=False)
-        print("No valid compounds were found in the library.")
+        print("No valid compounds passed the FAISS filter.")
 
 if __name__ == "__main__":
     main()
