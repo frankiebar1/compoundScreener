@@ -23,7 +23,7 @@ The output consists of:
 ## Example dataset run
 Example data is provided. The tool will screen a small library of compounds given some active compounds in chlamydia and some decoys generated with DUD•E (https://dude.docking.org/). The top 5 ranking hits are saved to `example_hits.csv`
 
-`python main.py -a example_data/actives.smi -i example_data/decoys.smi -l example_data/screening_subset.csv -fp maccs -k 5 -o example_hits.csv`
+`python main.py -a example_data/actives.smi -i example_data/decoys.smi -l screening_library -fp maccs -k 5 -o example_hits.csv`
 
 Output:
 |smiles|score|weighted_score|library_rank|
