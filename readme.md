@@ -17,9 +17,9 @@ Arguments:
 ## Output interpretation
 The output consists of:
 1. score: the raw probability given by the rf classifier. Note that in case of very imbalanced datasets (like the example one) it may seem very low, that's why the weighted_score is provided
-2. weighted_score: an adaptation of the z-score mapped to values between 0 and 1
-3. library_rank: relative rank of the compound within the screened library
-
+2. weighted_score: an adaptation of the z-score mapped to values between 0 and 1. Mostly useful when working with small libraries.
+3. z_score: The number of standard deviations the compound is above the library mean. Use this for massive libraries (millions of compounds). In large datasets, true hits are extreme statistical outliers (Z > 20), making raw Z-scores the best way to separate top candidates.
+4. library_rank: relative rank of the compound within the screened library
 ## Example dataset run
 Example data is provided. The tool will screen a small library of compounds given some active compounds in chlamydia and some decoys generated with DUD•E (https://dude.docking.org/). The top 5 ranking hits are saved to `example_hits.csv`
 
