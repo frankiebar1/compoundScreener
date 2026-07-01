@@ -1,0 +1,14 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Output result files
+*hits.csv
+
+# Large data and screening libraries (Keep these out)
+data/
+delaney.csv
+
+# Mac system files
+.DS_Store
+evaluate.py
